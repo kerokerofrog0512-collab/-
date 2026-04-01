@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Golem Swarm Survivor</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #111; font-family: 'Arial Black', sans-serif; touch-action: none; user-select: none; }
+        canvas { display: block; }
+        #ui { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; color: white; padding: 10px; box-sizing: border-box; }
+        #top-bar { display: flex; justify-content: space-between; font-size: 20px; text-shadow: 2px 2px 4px #000; }
+        #xp-bar-container { width: 100%; height: 12px; background: rgba(0,0,0,0.5); margin-top: 8px; border: 1px solid #555; border-radius: 6px; overflow: hidden; }
+        #xp-bar-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #00d2ff, #3a7bd5); }
+        
+        #level-up {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8); display: none; text-align: center; pointer-events: auto;
+            flex-direction: column; justify-content: center; align-items: center;
+        }
+        .btn {
+            display: block; width: 85%; max-width: 320px; padding: 18px; margin: 12px;
+            background: linear-gradient(#444, #222); border: 2px solid #00d2ff; color: white; border-radius: 12px;
+            font-size: 18px; cursor: pointer; transition: 0.1s;
+        }
+        .btn:active { transform: scale(0.95); background: #00d2ff; color: #000; }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div id="top-bar"><div id="time">10:00</div><div id="lvl">Lv: 1</div></div>
+        <div id="xp-bar-container"><div id="xp-bar-fill"></div></div>
+    </div>
+    <div id="level-up"><h2>UPGRADE!</h2><div id="options"></div></div>
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const levelUpDiv = document.getElementById('level-up');
+const optionsDiv = document.getElementById('options');
+
+let w, h;
+function resize() { w = canvas.width = window.innerWidth; h = canvas.height = window.innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+// --- ゲーム変数 ---
+let gameActive = true;
+let startTime = Date.now();
+const gameDuration = 600000; 
+let level = 1;
+let exp = 0;
+const getExpToNext = () => level * 50;
+
+const player = { x: 0, y: 0, hp: 100, maxHp: 100, speed: 2.8, size: 12, dirX: 0, dirY: 0 };
+const bStat = { count: 1, power: 15, size: 4, speed: 8, rate: 450, range: 400 };
+
+const upgrades = {
+    'count': { name: '手数 (玉数+1)', f: () => { bStat.count++; bStat.rate = Math.max(80, bStat.rate - 25); } },
+    'power': { name: '威力 (攻撃力UP)', f: () => { bStat.power += 12; } },
+    'size':  { name: '大きさ (判定拡大)', f: () => { bStat.size += 2; } },
+    'speed': { name: '速さ (弾速・射程UP)', f: () => { bStat.speed += 2; bStat.range += 60; } }
+};
+
+let enemies = [], bullets = [], items = [], rocks = [];
+for(let i=0; i<30; i++) rocks.push({ x: Math.random()*3000-1500, y: Math.random()*3000-1500, s: 20+Math.random()*30 });
+
+// --- 操作 ---
+let ts = null;
+window.addEventListener('pointerdown', e => { if(gameActive) ts = {x: e.clientX, y: e.clientY}; });
+window.addEventListener('pointermove', e => {
+    if(!ts || !gameActive) return;
+    const dx = e.clientX - ts.x, dy = e.clientY - ts.y, d = Math.sqrt(dx*dx+dy*dy);
+    if(d > 5) { player.dirX = dx/d; player.dirY = dy/d; }
+});
+window.addEventListener('pointerup', () => { player.dirX = 0; player.dirY = 0; ts = null; });
+
+// --- 敵の大量出現ロジック ---
+function spawnCycle() {
+    if(!gameActive) { setTimeout(spawnCycle, 100); return; }
+    const elapsed = Date.now() - startTime;
+    const min = elapsed / 60000;
+    
+    // 出現数を時間とともに劇的に増やす (初期でも1秒間に複数体)
+    const count = Math.floor(2 + min * 3); 
+    for(let i=0; i<count; i++) {
+        const ang = Math.random()*Math.PI*2;
+        const dist = Math.max(w, h)/2 + 50;
+        enemies.push({
+            x: player.x + Math.cos(ang)*dist,
+            y: player.y + Math.sin(ang)*dist,
+            hp: 20 + min*30,
+            speed: 1.2 + Math.min(2, min*0.3),
+            size: 18 + Math.min(20, min*4),
+            color: hsl(${Math.max(0, 130-min*15)}, 70%, 45%)
+        });
+    }
+    // スポーン間隔も短縮
+    const interval = Math.max(150, 800 - min * 100);
+    setTimeout(spawnCycle, interval);
+}
+spawnCycle();
+
+// --- 攻撃 ---
+function shoot() {
+    if(!gameActive || enemies.length === 0) { setTimeout(shoot, bStat.rate); return; }
+    let target = null, minDist = Infinity;
+    enemies.forEach(en => {
+        const d = (en.x-player.x)**2 + (en.y-player.y)**2;
+        if(d < minDist) { minDist = d; target = en; }
+    });
+    if(target && minDist < bStat.range**2) {
+        const dx = target.x-player.x, dy = target.y-player.y, d = Math.sqrt(dx*dx+dy*dy);
+        for(let i=0; i<bStat.count; i++) {
+            const off = (i - (bStat.count-1)/2) * 0.15;
+            const vx = (dx/d)*bStat.speed, vy = (dy/d)*bStat.speed;
+            bullets.push({ x: player.x, y: player.y, vx: vx*Math.cos(off)-vy*Math.sin(off), vy: vx*Math.sin(off)+vy*Math.cos(off), p: bStat.power, s: bStat.size, d: 0 });
+        }
+    }
+    setTimeout(shoot, bStat.rate);
+}
+shoot();
+
+function drawKnight(x, y, s) {
+    ctx.fillStyle = "#999"; ctx.fillRect(x-s, y-s, s*2, s*2.5); // 体
+    ctx.fillStyle = "#bbb"; ctx.beginPath(); ctx.arc(x, y-s*1.2, s, Math.PI, 0); ctx.fill(); // 兜
+    ctx.fillRect(x-s, y-s*1.2, s*2, s);
+    ctx.fillStyle = "#111"; ctx.fillRect(x-s*0.7, y-s*0.9, s*1.4, s*0.2); // スリット
+}
+
+function drawGolem(x, y, s, col) {
+    ctx.fillStyle = col; ctx.fillRect(x-s, y-s, s*2, s*2);
+    ctx.fillStyle = "rgba(0,0,0,0.2)"; ctx.fillRect(x-s, y, s*2, 2); ctx.fillRect(x, y-s, 2, s*2); // 模様
+    ctx.fillStyle = col; ctx.fillRect(x-s*0.5, y-s*1.5, s, s*0.7); // 頭
+}
+
+function loop() {
+    if(!gameActive) { requestAnimationFrame(loop); return; }
+    const elapsed = Date.now() - startTime;
+    
+    // 背景：グラデーション
+    const grad = ctx.createRadialGradient(w/2, h/2, 0, w/2, h/2, Math.max(w, h));
+    grad.addColorStop(0, "#5a8a4a"); // 中心は明るい緑
+    grad.addColorStop(1, "#2a4a2a"); // 外側は暗い緑
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.translate(w/2-player.x, h/2-player.y);
+
+    // 移動 & 衝突
+    player.x += player.dirX * player.speed; player.y += player.dirY * player.speed;
+    rocks.forEach(r => {
+        const dx = player.x-r.x, dy = player.y-r.y, dist = Math.sqrt(dx*dx+dy*dy);
+        if(dist < r.s+player.size) { player.x = r.x+(dx/dist)*(r.s+player.size); player.y = r.y+(dy/dist)*(r.s+player.size); }
+        ctx.fillStyle = "#555"; ctx.beginPath(); ctx.arc(r.x, r.y, r.s, 0, 7); ctx.fill();
+    });
+
+    // 敵アップデート
+    enemies.forEach((en, i) => {
+        const dx = player.x-en.x, dy = player.y-en.y, d = Math.sqrt(dx*dx+dy*dy);
+        en.x += (dx/d)*en.speed; en.y += (dy/d)*en.speed;
+        if(d < en.size+player.size) { player.hp -= 0.4; if(player.hp<=0) { alert("Game Over"); location.reload(); } }
+        drawGolem(en.x, en.y, en.size, en.color);
+    });
+
+    // 弾アップデート
+    bullets.forEach((b, i) => {
+        b.x += b.vx; b.y += b.vy; b.d += bStat.speed;
+        let hit = false;
+        for(let j=enemies.length-1; j>=0; j--){
+            const en = enemies[j];
+            if(Math.sqrt((b.x-en.x)**2+(b.y-en.y)**2) < en.size+b.s){
+                en.hp -= b.p; hit = true;
+                if(en.hp<=0){ 
+                    exp += 15; enemies.splice(j, 1); 
+                    if(Math.random()<0.04) items.push({x:en.x, y:en.y, t:Math.random()<0.2?'hp':'spd'});
+                }
+                break;
+            }
+        }
+        if(hit || b.d > bStat.range) bullets.splice(i, 1);
+        else { ctx.fillStyle = "#0ff"; ctx.beginPath(); ctx.arc(b.x, b.y, b.s, 0, 7); ctx.fill(); }
+    });
+
+    items.forEach((it, i) => {
+        ctx.fillStyle = it.t==='hp'?'#f00':'#ff0'; ctx.fillRect(it.x-6, it.y-6, 12, 12);
+        if(Math.sqrt((player.x-it.x)**2+(player.y-it.y)**2) < 25) {
+            if(it.t==='hp') player.hp = Math.min(100, player.hp+40);
+            else { player.speed += 1.2; setTimeout(()=>player.speed-=1.2, 4000); }
+            items.splice(i, 1);
+        }
+    });
+
+    drawKnight(player.x, player.y, player.size);
+    ctx.restore();
+
+    // UI
+    document.getElementById('xp-bar-fill').style.width = (exp/getExpToNext()*100) + "%";
+    if(exp >= getExpToNext()) { 
+        level++; exp=0; gameActive=false; levelUpDiv.style.display='flex'; optionsDiv.innerHTML='';
+        Object.keys(upgrades).sort(()=>0.5-Math.random()).slice(0,3).forEach(k => {
+            const btn = document.createElement('div'); btn.className='btn'; btn.innerText=upgrades[k].name;
+            btn.onclick=()=>{ upgrades[k].f(); levelUpDiv.style.display='none'; gameActive=true; ts=null; };
+            optionsDiv.appendChild(btn);
+        });
+    }
+    const rem = Math.max(0, (gameDuration-elapsed)/1000), m = Math.floor(rem/60), s = Math.floor(rem%60);
+    document.getElementById('time').innerText = `${m}:${s<10?'0':''}${s}`;
+    document.getElementById('lvl').innerText = "Lv: " + level;
+
+    requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
